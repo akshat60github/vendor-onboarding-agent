@@ -20,7 +20,29 @@ FIELDS = [("legal_name", "Legal name"), ("trade_name", "Trade name"),
           ("phone", "Phone"), ("address", "Registered address")]
 ENTITIES = ["Private Limited", "Public Limited", "LLP", "Partnership", "Sole Proprietorship"]
 STATES = sorted(set(STATE_CODES.values()))
+ISSUE_LABELS = [
+    ("already belongs", "Duplicate bank account"), ("GSTIN already registered", "Duplicate GSTIN"),
+    ("registered in", "GSTIN state mismatch"), ("owner's name", "Sole-prop bank name"),
+    ("Bank account:", "Cheque vs form: account no."), ("Account holder:", "Cheque vs form: holder"),
+    ("IFSC:", "Cheque vs form: IFSC"), ("Legal name:", "GST cert vs form: name"),
+    ("GSTIN:", "GST cert vs form: GSTIN"), ("check digit", "Invalid GSTIN"),
+    ("not in valid format", "Invalid format"), ("not valid", "Invalid format"),
+    ("Missing", "Missing fields"), ("missing", "Missing documents"),
+    ("Could not read", "Unreadable documents"), ("PAN type", "Entity type mismatch"),
+    ("does not match PAN", "PAN-GSTIN mismatch"), ("does not match legal", "Third-party bank account"),
+]
 
+
+def issue_label(msg):
+    return next((v for k, v in ISSUE_LABELS if k in msg), msg[:50])
+
+
+def process_vendor(form, gst_path, chq_path):
+    t0 = time.time()
+    res = list(run_pipeline(form, gst_path, chq_path, load_vendor_master()))
+    stages, final = res[:-1], res[-1]
+    to, email, _ = draft_email(form, final["decision"], final["reasons"], final["warnings"])
+    save_run(form, stages, final, to, email, round(time.time() - t0, 1))
 
 def save_upload(f):
     if f is None:
@@ -110,11 +132,19 @@ if page == "New vendor":
 
 else:
     st.title("📊 Dashboard")
+    if st.button("▶ Run all sample vendors (batch)", type="primary"):
+        prog = st.progress(0.0)
+        for i, (name, folder) in enumerate(SAMPLES.items()):
+            process_vendor(json.load(open(folder + "form_data.json")),
+                           folder + "gst_certificate.pdf", folder + "cancelled_cheque.pdf")
+            prog.progress((i + 1) / len(SAMPLES), text=f"Processed {name}")
+        st.rerun()
+
     runs = list_runs()
     if not runs:
-        st.info("No runs yet. Process a vendor on the New vendor page.")
+        st.info("No runs yet. Click the batch button above, or process a vendor on the New vendor page.")
         st.stop()
-
+        
     df = pd.DataFrame(runs)
     n = len(df)
     counts = df["decision"].value_counts()
@@ -133,8 +163,7 @@ else:
                      horizontal=True, color="#4C78A8")
     with c2:
         st.subheader("Most common issues")
-        issues = pd.Series([r.split(":")[0].split(",")[0][:60]
-                            for rs in df["reasons"] for r in rs])
+        issues = pd.Series([issue_label(r) for rs in df["reasons"] for r in rs])
         if len(issues):
             st.dataframe(issues.value_counts().rename("count"), width="stretch")
         else:

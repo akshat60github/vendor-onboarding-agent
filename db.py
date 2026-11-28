@@ -1,5 +1,6 @@
 import sqlite3, json
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 DB = "runs.db"
 
@@ -18,7 +19,7 @@ def save_run(form, stages, final, recipient, email, seconds):
         cur = c.execute(
             "INSERT INTO runs (ts, vendor, gstin, decision, reasons, warnings, stages, recipient, email, seconds) "
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), form.get("legal_name"), form.get("gstin"),
+            (datetime.now(ZoneInfo("Asia/Kolkata")), form.get("legal_name"), form.get("gstin"),
              final["decision"], json.dumps(final["reasons"]), json.dumps(final["warnings"]),
              json.dumps(stages), recipient, email, seconds))
         return cur.lastrowid

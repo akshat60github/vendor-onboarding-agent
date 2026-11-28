@@ -1,4 +1,4 @@
-import time
+import time, hashlib, json, os
 from google.genai import types
 from extractor import client, MODELS
 
@@ -30,14 +30,22 @@ def draft_email(form, decision, reasons, warnings):
 
     prompt = (f"{brief}\nVendor: {name}\nDecision: {decision}\nIssues:\n{items}\n"
               "Plain text only, no markdown. Include a subject line. Sign off as 'Vendor Onboarding Team'.")
-
+    
+    key = hashlib.sha256(prompt.encode()).hexdigest()[:16]
+    cache_file = f".cache/email_{key}.json"
+    if os.path.exists(cache_file):
+        return recipient, json.load(open(cache_file))["text"], "cache"
+    
     for model in MODELS:
         for attempt in range(2):
             try:
                 r = client.models.generate_content(
                     model=model, contents=prompt,
                     config=types.GenerateContentConfig(temperature=0.3))
-                return recipient, r.text.strip(), model
+                text = r.text.strip()
+                json.dump({"text": text}, open(cache_file, "w"))
+                return recipient, text, model
+            
             except Exception as e:
                 print(f"[comms] {model} attempt {attempt+1} failed: {str(e)[:100]}")
                 
