@@ -136,7 +136,7 @@ else:
         issues = pd.Series([r.split(":")[0].split(",")[0][:60]
                             for rs in df["reasons"] for r in rs])
         if len(issues):
-            st.dataframe(issues.value_counts().rename("count"), use_container_width=True)
+            st.dataframe(issues.value_counts().rename("count"), width="stretch")
         else:
             st.caption("No issues found yet.")
 
@@ -147,7 +147,7 @@ else:
     st.dataframe(view[["id", "ts", "vendor", "gstin", "decision", "seconds"]]
                  .rename(columns={"id": "Run", "ts": "Time", "vendor": "Vendor",
                                   "gstin": "GSTIN", "decision": "Decision", "seconds": "Secs"}),
-                 hide_index=True, use_container_width=True)
+                 hide_index=True, width="stretch")
 
     st.subheader("Run details")
     pick = st.selectbox("Select a run", view["id"],
