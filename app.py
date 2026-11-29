@@ -284,6 +284,33 @@ else:
     m[2].metric("⏳ Awaiting vendor", int(sc.get("Awaiting vendor", 0)))
     m[3].metric("🧑‍⚖️ Under review", int(sc.get("Under review", 0)))
     m[4].metric("⛔ Rejected", int(sc.get("Rejected", 0)))
+    
+        # ----- business impact -----
+    MANUAL_MIN = 35  # typical manual touch-time per vendor: GST portal + bank check + dedup + data entry
+    total = len(cdf)
+    auto_approved = int((cdf["status"] == "Approved").sum())
+    stp = round(100 * auto_approved / total) if total else 0
+    risk_caught = sum(1 for rs in rdf["reasons"] for r in rs
+                      if "already belongs" in r or "fraud" in r.lower())
+    avg_s = rdf["seconds"].mean() if len(rdf) else 0
+    hours_saved = round(total * (MANUAL_MIN - avg_s / 60) / 60, 1)
+
+    st.write("")
+    with st.container(border=True):
+        st.subheader("Business impact")
+        b = st.columns(4)
+        b[0].metric("Straight-through rate", f"{stp}%",
+                    help="Vendors auto-approved with no human review")
+        b[1].metric("Avg decision time", f"{avg_s:.1f}s",
+                    help=f"vs ~{MANUAL_MIN} min manual")
+        b[2].metric("Reviewer hours saved", f"{hours_saved}h",
+                    help=f"Assumes {MANUAL_MIN} min manual touch-time per vendor")
+        b[3].metric("Risk cases caught", risk_caught,
+                    help="Duplicate bank account / fraud signals blocked")
+        st.caption(f"Based on {total} vendors processed. At {MANUAL_MIN} min manual touch-time per vendor, "
+                   f"the same work would take ~{round(total * MANUAL_MIN / 60, 1)} reviewer-hours; "
+                   "automated checks reduce that to seconds, leaving humans only the flagged cases.")
+    st.write("")
 
     c1, c2 = st.columns([1, 2])
     with c1:
