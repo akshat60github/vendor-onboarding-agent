@@ -4,15 +4,19 @@ import pandas as pd
 from pipeline import run_pipeline
 from validators import load_vendor_master, STATE_CODES
 from comms import draft_email
-from db import save_run, list_runs, clear_runs
+from db import (record_run, review_action, list_cases, get_case, list_runs,
+                approved_vendors, clear_all)
 
 st.set_page_config(page_title="Vendor Onboarding Agent", page_icon="🏢", layout="wide")
 
+# ---------- constants ----------
 SAMPLES = {os.path.basename(os.path.normpath(f)): f for f in sorted(glob.glob("test_data/*/"))}
 STAGE_ICON = {"pass": "✅", "warn": "⚠️", "fail": "❌"}
 CHECK_ICON = {"pass": "✅", "fixable": "🟡", "warning": "🔵", "hard": "🔴"}
 DECISION_STYLE = {"Approved": (st.success, "✅"), "Pending": (st.warning, "🟡"), "Rejected": (st.error, "⛔")}
-
+STATUS_COLOR = {"Approved": "green", "Approved (reviewer)": "green", "Awaiting vendor": "orange",
+                "Under review": "red", "Rejected": "gray"}
+ACTOR_ICON = {"vendor": "🏢", "system": "🤖"}
 FIELDS = [("legal_name", "Legal name"), ("trade_name", "Trade name"),
           ("gstin", "GSTIN"), ("pan", "PAN"),
           ("bank_account", "Bank account number"), ("ifsc", "IFSC code"),
@@ -33,16 +37,18 @@ ISSUE_LABELS = [
 ]
 
 
+# ---------- helpers ----------
 def issue_label(msg):
     return next((v for k, v in ISSUE_LABELS if k in msg), msg[:50])
 
 
-def process_vendor(form, gst_path, chq_path):
-    t0 = time.time()
-    res = list(run_pipeline(form, gst_path, chq_path, load_vendor_master()))
-    stages, final = res[:-1], res[-1]
-    to, email, _ = draft_email(form, final["decision"], final["reasons"], final["warnings"])
-    save_run(form, stages, final, to, email, round(time.time() - t0, 1))
+def master():
+    return load_vendor_master() + approved_vendors()
+
+
+def badge(status):
+    st.badge(status, color=STATUS_COLOR.get(status, "gray"))
+
 
 def save_upload(f):
     if f is None:
@@ -53,12 +59,40 @@ def save_upload(f):
     return tmp.name
 
 
-page = st.sidebar.radio("Navigate", ["New vendor", "Dashboard"])
-st.sidebar.markdown("---")
-st.sidebar.caption("**Legend**\n\n🔴 Hard fail → Rejected\n\n🟡 Fixable → Pending\n\n🔵 Warning only")
+def show_stage(s, expanded=False):
+    with st.expander(f"{STAGE_ICON[s['status']]} {s['stage']}", expanded=expanded):
+        for c in s["checks"]:
+            st.write(f"{CHECK_ICON[c['severity']]} {c['msg']}")
+        if s.get("extracted"):
+            st.caption(f"Extracted by: {s['source']}")
+            st.json(s["extracted"], expanded=False)
 
-if page == "New vendor":
-    st.title("🏢 Vendor Onboarding Agent")
+
+def show_decision(decision, reasons):
+    show, icon = DECISION_STYLE[decision]
+    show(f"{icon} **{decision}**\n\n" + "\n".join(f"- {x}" for x in reasons))
+
+
+def process_vendor(form, gst_path, chq_path):
+    t0 = time.time()
+    res = list(run_pipeline(form, gst_path, chq_path, master()))
+    to, email, _ = draft_email(form, res[-1]["decision"], res[-1]["reasons"], res[-1]["warnings"])
+    return record_run(form, res[:-1], res[-1], to, email, round(time.time() - t0, 1))
+
+
+# ---------- sidebar ----------
+cases_all = list_cases()
+n_review = sum(c["status"] == "Under review" for c in cases_all)
+PAGES = {"new": "📥 New submission", "inbox": f"🧑‍⚖️ Review inbox ({n_review})",
+         "cases": "🗂️ Cases", "dash": "📊 Dashboard"}
+page = st.sidebar.radio("Navigate", list(PAGES), format_func=PAGES.get, key="page")
+st.sidebar.markdown("---")
+st.sidebar.text_input("Reviewer name", key="reviewer", placeholder="e.g. Akshat")
+st.sidebar.caption("**Legend**\n\n🔴 Hard fail → human review\n\n🟡 Fixable → ask vendor\n\n🔵 Warning only")
+
+# ---------- page: new submission ----------
+if page == "new":
+    st.title("📥 New vendor submission")
     st.caption("Submission → AI document reading → validation → risk checks → decision → communication")
 
     sample = st.selectbox("Load a sample vendor, or choose Blank to enter your own",
@@ -76,8 +110,7 @@ if page == "New vendor":
             index=ENTITIES.index(d["entity_type"]) if d.get("entity_type") in ENTITIES else 0,
             key=f"ent_{sample}")
         form["state"] = cols[1].selectbox(
-            "State", STATES,
-            index=STATES.index(d["state"]) if d.get("state") in STATES else 0,
+            "State", STATES, index=STATES.index(d["state"]) if d.get("state") in STATES else 0,
             key=f"state_{sample}")
 
         st.subheader("2 · Documents")
@@ -85,8 +118,7 @@ if page == "New vendor":
         gst_up = u1.file_uploader("GST certificate (PDF)", type="pdf")
         chq_up = u2.file_uploader("Cancelled cheque (PDF)", type="pdf")
         if sample != "Blank":
-            st.caption("Sample documents will be used if you don't upload your own.")
-
+            st.caption("Sample documents are used if you don't upload your own.")
         submitted = st.form_submit_button("▶ Run onboarding", type="primary")
 
     if submitted:
@@ -98,7 +130,7 @@ if page == "New vendor":
         st.subheader("3 · Live run")
         t0 = time.time()
         stages, final = [], None
-        for r in run_pipeline(form, gst_path, chq_path, load_vendor_master()):
+        for r in run_pipeline(form, gst_path, chq_path, master()):
             if "decision" in r:
                 final = r
                 break
@@ -116,20 +148,116 @@ if page == "New vendor":
         with st.spinner("Drafting communication..."):
             to, email, src = draft_email(form, final["decision"], final["reasons"], final["warnings"])
         secs = round(time.time() - t0, 1)
-        run_id = save_run(form, stages, final, to, email, secs)
+        case_id, attempt = record_run(form, stages, final, to, email, secs)
+        status = get_case(case_id)["status"]
 
         st.subheader("4 · Decision")
-        show, icon = DECISION_STYLE[final["decision"]]
-        reasons = "\n".join(f"- {x}" for x in final["reasons"])
-        show(f"{icon} **{final['decision']}**\n\n{reasons}")
+        show_decision(final["decision"], final["reasons"])
         for w in final["warnings"]:
             st.info(f"🔵 {w}")
 
         st.subheader("5 · Communication")
         st.caption(f"To: **{to}** · drafted by {src}")
-        st.text_area("Email draft (editable before sending)", email, height=260)
-        st.caption(f"Run #{run_id} saved to history · {secs}s total")
+        st.text_area("Email draft (editable before sending)", email, height=240)
 
+        c1, c2 = st.columns([3, 1])
+        c1.markdown(f"**Case {case_id}** · attempt {attempt} · {secs}s")
+        with c2:
+            badge(status)
+        if attempt > 1:
+            st.caption("Same GSTIN/PAN as an open case, so this was recorded as a resubmission.")
+        st.session_state["open_case"] = case_id
+
+# ---------- page: review inbox ----------
+elif page == "inbox":
+    st.title("🧑‍⚖️ Review inbox")
+    st.caption("Escalated cases. Nothing is rejected without a human decision, and every decision is audited.")
+    reviewer = st.session_state.get("reviewer", "").strip()
+    queue = [c for c in cases_all if c["status"] == "Under review"]
+
+    if not queue:
+        st.success("Inbox zero. No cases need review right now.")
+    for c in queue:
+        case = get_case(c["case_id"])
+        run = case["runs"][-1]
+        cid = case["case_id"]
+        with st.container(border=True):
+            h1, h2 = st.columns([5, 1])
+            h1.subheader(f"{cid} · {case['vendor']}")
+            with h2:
+                badge(case["status"])
+            st.caption(f"GSTIN {case['gstin']} · attempt {run['attempt']} · {run['ts']}")
+            st.markdown("**Red flags**\n" + "\n".join(f"- 🔴 {r}" for r in run["reasons"]))
+            with st.expander("All check results"):
+                for s in run["stages"]:
+                    st.markdown(f"**{STAGE_ICON[s['status']]} {s['stage']}**")
+                    for ch in s["checks"]:
+                        st.write(f"{CHECK_ICON[ch['severity']]} {ch['msg']}")
+            with st.expander("Escalation note sent to compliance"):
+                st.text(run["email"])
+
+            note = st.text_input("Decision note (required)", key=f"note_{cid}",
+                                 placeholder="e.g. Called vendor, bank letter confirms account ownership")
+            b = st.columns(3)
+            for col, (act, label) in zip(b, [("approve", "✅ Approve"), ("reject", "⛔ Reject"),
+                                             ("request_info", "📨 Request info from vendor")]):
+                if col.button(label, key=f"{act}_{cid}", width="stretch"):
+                    if not reviewer or not note.strip():
+                        st.warning("Enter your name in the sidebar and a decision note. Every decision is audited.")
+                    else:
+                        review_action(cid, reviewer, act, note.strip())
+                        st.toast(f"{cid}: {label} recorded")
+                        st.rerun()
+
+    waiting = [c for c in cases_all if c["status"] == "Awaiting vendor"]
+    if waiting:
+        st.subheader("⏳ Awaiting vendor response")
+        st.dataframe(pd.DataFrame(waiting)[["case_id", "vendor", "gstin", "updated"]],
+                     hide_index=True, width="stretch")
+
+# ---------- page: cases ----------
+elif page == "cases":
+    st.title("🗂️ Vendor cases")
+    if not cases_all:
+        st.info("No cases yet.")
+        st.stop()
+    df = pd.DataFrame(cases_all)
+    st.dataframe(df[["case_id", "vendor", "gstin", "status", "created", "updated"]]
+                 .rename(columns=str.title), hide_index=True, width="stretch")
+
+    ids = list(df["case_id"])
+    default = ids.index(st.session_state["open_case"]) if st.session_state.get("open_case") in ids else 0
+    cid = st.selectbox("Open case", ids, index=default,
+                       format_func=lambda i: f"{i} · {df.loc[df.case_id == i, 'vendor'].item()}")
+    case = get_case(cid)
+
+    h1, h2 = st.columns([5, 1])
+    h1.header(f"{cid} · {case['vendor']}")
+    with h2:
+        badge(case["status"])
+
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        st.subheader("Attempts")
+        tabs = st.tabs([f"Attempt {r['attempt']} · {r['decision']}" for r in case["runs"]])
+        for tab, r in zip(tabs, case["runs"]):
+            with tab:
+                st.caption(f"{r['ts']} · {r['seconds']}s")
+                show_decision(r["decision"], r["reasons"])
+                for s in r["stages"]:
+                    show_stage(s, expanded=s["status"] != "pass")
+                st.caption(f"Communication to: **{r['recipient']}**")
+                st.text_area("Email", r["email"], height=200, key=f"em_{r['id']}")
+    with right:
+        st.subheader("Audit trail")
+        for e in case["events"]:
+            icon = ACTOR_ICON.get(e["actor"], "🧑‍⚖️")
+            st.markdown(f"{icon} **{e['action']}**  \n"
+                        f"<span style='color:#6B7280;font-size:0.85em'>{e['ts']} · {e['actor']}</span>"
+                        + (f"  \n{e['note']}" if e["note"] else ""), unsafe_allow_html=True)
+            st.divider()
+
+# ---------- page: dashboard ----------
 else:
     st.title("📊 Dashboard")
     if st.button("▶ Run all sample vendors (batch)", type="primary"):
@@ -142,58 +270,38 @@ else:
 
     runs = list_runs()
     if not runs:
-        st.info("No runs yet. Click the batch button above, or process a vendor on the New vendor page.")
+        st.info("No runs yet. Click the batch button above, or submit a vendor.")
         st.stop()
-        
-    df = pd.DataFrame(runs)
-    n = len(df)
-    counts = df["decision"].value_counts()
+    cdf, rdf = pd.DataFrame(cases_all), pd.DataFrame(runs)
+    sc = cdf["status"].value_counts()
 
     m = st.columns(5)
-    m[0].metric("Total runs", n)
-    m[1].metric("✅ Approved", int(counts.get("Approved", 0)))
-    m[2].metric("🟡 Pending", int(counts.get("Pending", 0)))
-    m[3].metric("⛔ Rejected", int(counts.get("Rejected", 0)))
-    m[4].metric("Avg time / vendor", f"{df['seconds'].mean():.1f}s")
+    m[0].metric("Vendor cases", len(cdf))
+    m[1].metric("✅ Approved", int(sc.get("Approved", 0) + sc.get("Approved (reviewer)", 0)))
+    m[2].metric("⏳ Awaiting vendor", int(sc.get("Awaiting vendor", 0)))
+    m[3].metric("🧑‍⚖️ Under review", int(sc.get("Under review", 0)))
+    m[4].metric("⛔ Rejected", int(sc.get("Rejected", 0)))
 
     c1, c2 = st.columns([1, 2])
     with c1:
-        st.subheader("Decisions")
-        st.bar_chart(counts.reindex(["Approved", "Pending", "Rejected"]).fillna(0),
-                     horizontal=True, color="#4C78A8")
+        st.subheader("Case status")
+        st.bar_chart(sc, horizontal=True, color="#3B5BDB")
     with c2:
         st.subheader("Most common issues")
-        issues = pd.Series([issue_label(r) for rs in df["reasons"] for r in rs])
+        issues = pd.Series([issue_label(r) for rs in rdf["reasons"] for r in rs])
         if len(issues):
             st.dataframe(issues.value_counts().rename("count"), width="stretch")
         else:
             st.caption("No issues found yet.")
 
-    st.subheader("Run history")
-    f = st.multiselect("Filter by decision", ["Approved", "Pending", "Rejected"],
-                       default=["Approved", "Pending", "Rejected"])
-    view = df[df["decision"].isin(f)]
-    st.dataframe(view[["id", "ts", "vendor", "gstin", "decision", "seconds"]]
-                 .rename(columns={"id": "Run", "ts": "Time", "vendor": "Vendor",
-                                  "gstin": "GSTIN", "decision": "Decision", "seconds": "Secs"}),
+    st.subheader("All pipeline runs")
+    st.dataframe(rdf[["id", "case_id", "attempt", "ts", "vendor", "decision", "seconds"]]
+                 .rename(columns={"id": "Run", "case_id": "Case", "attempt": "Attempt", "ts": "Time",
+                                  "vendor": "Vendor", "decision": "Auto-decision", "seconds": "Secs"}),
                  hide_index=True, width="stretch")
 
-    st.subheader("Run details")
-    pick = st.selectbox("Select a run", view["id"],
-                        format_func=lambda i: f"#{i} · {df.loc[df.id == i, 'vendor'].item()} · "
-                                              f"{df.loc[df.id == i, 'decision'].item()}")
-    run = df[df.id == pick].iloc[0]
-    show, icon = DECISION_STYLE[run["decision"]]
-    show(f"{icon} **{run['decision']}**\n\n" + "\n".join(f"- {x}" for x in run["reasons"]))
-    for s in run["stages"]:
-        with st.expander(f"{STAGE_ICON[s['status']]} {s['stage']}"):
-            for c in s["checks"]:
-                st.write(f"{CHECK_ICON[c['severity']]} {c['msg']}")
-    st.caption(f"Communication sent to: **{run['recipient']}**")
-    st.text_area("Email", run["email"], height=220, key=f"email_{pick}")
-
     with st.expander("Admin"):
-        if st.checkbox("I want to delete all run history"):
-            if st.button("Clear history", type="secondary"):
-                clear_runs()
+        if st.checkbox("I want to delete all cases and history"):
+            if st.button("Clear everything"):
+                clear_all()
                 st.rerun()

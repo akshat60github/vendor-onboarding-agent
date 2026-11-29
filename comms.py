@@ -36,17 +36,15 @@ def draft_email(form, decision, reasons, warnings):
     if os.path.exists(cache_file):
         return recipient, json.load(open(cache_file))["text"], "cache"
     
-    for model in MODELS:
-        for attempt in range(2):
-            try:
-                r = client.models.generate_content(
-                    model=model, contents=prompt,
-                    config=types.GenerateContentConfig(temperature=0.3))
-                text = r.text.strip()
-                json.dump({"text": text}, open(cache_file, "w"))
-                return recipient, text, model
-            
-            except Exception as e:
-                print(f"[comms] {model} attempt {attempt+1} failed: {str(e)[:100]}")
-                
-    return recipient, TEMPLATES[decision].format(name=name, items=items), "template"
+    for attempt in range(2):
+        try:
+            r = client.models.generate_content(
+                model=MODELS[0], contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.3, http_options=types.HttpOptions(timeout=20000)))
+            text = r.text.strip()
+            json.dump({"text": text}, open(cache_file, "w"))
+            return recipient, text, MODELS[0]
+        except Exception as e:
+            print(f"[comms] attempt {attempt+1} failed: {str(e)[:100]}")
+            time.sleep(1)
