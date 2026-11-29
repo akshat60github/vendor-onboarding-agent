@@ -1,3 +1,4 @@
+import ui
 import streamlit as st
 import json, glob, os, time, tempfile
 import pandas as pd
@@ -8,6 +9,7 @@ from db import (record_run, review_action, list_cases, get_case, list_runs,
                 approved_vendors, clear_all)
 
 st.set_page_config(page_title="Vendor Onboarding Agent", page_icon="🏢", layout="wide")
+ui.inject()
 
 # ---------- constants ----------
 SAMPLES = {os.path.basename(os.path.normpath(f)): f for f in sorted(glob.glob("test_data/*/"))}
@@ -83,7 +85,9 @@ def process_vendor(form, gst_path, chq_path):
 cases_all = list_cases()
 n_review = sum(c["status"] == "Under review" for c in cases_all)
 PAGES = {"new": "📥 New submission", "inbox": f"🧑‍⚖️ Review inbox ({n_review})",
-         "cases": "🗂️ Cases", "dash": "📊 Dashboard"}
+         "cases": "🗂️ Cases", "dash": "Dashboard"}
+with st.sidebar:
+    ui.header("VendorFlow", "AI onboarding agent", "◆")
 page = st.sidebar.radio("Navigate", list(PAGES), format_func=PAGES.get, key="page")
 st.sidebar.markdown("---")
 st.sidebar.text_input("Reviewer name", key="reviewer", placeholder="e.g. Akshat")
@@ -91,7 +95,7 @@ st.sidebar.caption("**Legend**\n\n🔴 Hard fail → human review\n\n🟡 Fixabl
 
 # ---------- page: new submission ----------
 if page == "new":
-    st.title("📥 New vendor submission")
+    ui.header("New vendor submission", "Submission to decision in one pass")
     st.caption("Submission → AI document reading → validation → risk checks → decision → communication")
 
     sample = st.selectbox("Load a sample vendor, or choose Blank to enter your own",
@@ -169,7 +173,7 @@ if page == "new":
 
 # ---------- page: review inbox ----------
 elif page == "inbox":
-    st.title("🧑‍⚖️ Review inbox")
+    ui.header("Review inbox", "Human sign-off on every escalation")
     st.caption("Escalated cases. Nothing is rejected without a human decision, and every decision is audited.")
     reviewer = st.session_state.get("reviewer", "").strip()
     queue = [c for c in cases_all if c["status"] == "Under review"]
@@ -216,7 +220,7 @@ elif page == "inbox":
 
 # ---------- page: cases ----------
 elif page == "cases":
-    st.title("🗂️ Vendor cases")
+    ui.header("Vendor cases", "Full history and audit trail per vendor")
     if not cases_all:
         st.info("No cases yet.")
         st.stop()
@@ -258,7 +262,7 @@ elif page == "cases":
 
 # ---------- page: dashboard ----------
 else:
-    st.title("Dashboard")
+    ui.header("Dashboard", "Portfolio health and throughput")
     if st.button("▶ Run all sample vendors (batch)", type="primary"):
         prog = st.progress(0.0)
         for i, (name, folder) in enumerate(SAMPLES.items()):
