@@ -1,4 +1,5 @@
-import re
+import re, json, os, urllib.request, urllib.error
+from rapidfuzz import fuzz
 
 GST_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
@@ -101,11 +102,62 @@ def check_duplicates(form, master):
 
 
 def check_bank_name(form):
-    legal = form["legal_name"].upper()
+    score = name_similarity(form["bank_holder_name"], form["legal_name"])
+    if score >= 92:
+        return True, f"Bank account holder matches legal name ({score:.0f}% name match)"
     holder = form["bank_holder_name"].upper()
-    if holder == legal:
-        return True, "Bank account holder matches legal name"
     if form["entity_type"] == "Sole Proprietorship":
         return False, (f"Bank account is in owner's name ({holder}), not business name. "
                        "Normal for sole proprietors, needs owner confirmation")
-    return False, f"Bank holder '{holder}' does not match legal name '{legal}'"
+    return False, f"Bank holder '{holder}' does not match legal name '{form['legal_name'].upper()}' ({score:.0f}% match)"
+
+
+# ---------- fuzzy name matching ----------
+ABBREV = {"PVT": "PRIVATE", "PVTLTD": "PRIVATE LIMITED", "LTD": "LIMITED", "CO": "COMPANY",
+          "CORP": "CORPORATION", "ENT": "ENTERPRISES", "&": "AND", "INTL": "INTERNATIONAL"}
+
+
+def normalize_name(s):
+    s = (s or "").upper().replace("M/S", " ")
+    s = re.sub(r"[.,()\-']", " ", s)
+    return " ".join(ABBREV.get(w, w) for w in s.split())
+
+
+def name_similarity(a, b):
+    return fuzz.token_sort_ratio(normalize_name(a), normalize_name(b))
+
+
+# ---------- live IFSC lookup (Razorpay's free public RBI register mirror) ----------
+IFSC_CACHE = ".cache/ifsc.json"
+
+
+def lookup_ifsc(ifsc):
+    """Returns (status, info). status: found / not_found / unavailable."""
+    cache = json.load(open(IFSC_CACHE)) if os.path.exists(IFSC_CACHE) else {}
+    if ifsc in cache:
+        return tuple(cache[ifsc])
+    try:
+        with urllib.request.urlopen(f"https://ifsc.razorpay.com/{ifsc}", timeout=6) as r:
+            d = json.load(r)
+        res = ("found", {"bank": d.get("BANK", ""), "branch": d.get("BRANCH", ""),
+                         "city": d.get("CITY", ""), "state": d.get("STATE", "")})
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return ("unavailable", {})
+        res = ("not_found", {})
+    except Exception:
+        return ("unavailable", {})   # network issue: don't cache, try again next time
+    cache[ifsc] = res
+    os.makedirs(".cache", exist_ok=True)
+    json.dump(cache, open(IFSC_CACHE, "w"), indent=1)
+    return res
+
+
+def check_ifsc_live(ifsc):
+    """Returns (ok, msg, severity, info)."""
+    status, info = lookup_ifsc(ifsc)
+    if status == "found":
+        return True, f"IFSC verified live: {info['bank']}, {info['branch']} branch ({info['city']})", "pass", info
+    if status == "not_found":
+        return False, f"IFSC {ifsc} does not exist in the RBI branch register, likely a typo", "fixable", {}
+    return False, "IFSC registry unreachable right now, verify branch manually", "warning", {}

@@ -53,11 +53,10 @@ def badge(status):
 def save_upload(f):
     if f is None:
         return None
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(f.name)[1].lower())
     tmp.write(f.getvalue())
     tmp.close()
     return tmp.name
-
 
 def show_stage(s, expanded=False):
     with st.expander(f"{STAGE_ICON[s['status']]} {s['stage']}", expanded=expanded):
@@ -115,8 +114,8 @@ if page == "new":
 
         st.subheader("2 · Documents")
         u1, u2 = st.columns(2)
-        gst_up = u1.file_uploader("GST certificate (PDF)", type="pdf")
-        chq_up = u2.file_uploader("Cancelled cheque (PDF)", type="pdf")
+        gst_up = u1.file_uploader("GST certificate (PDF or photo)", type=["pdf", "png", "jpg", "jpeg"])
+        chq_up = u2.file_uploader("Cancelled cheque (PDF or photo)", type=["pdf", "png", "jpg", "jpeg"])
         if sample != "Blank":
             st.caption("Sample documents are used if you don't upload your own.")
         submitted = st.form_submit_button("▶ Run onboarding", type="primary")
@@ -259,7 +258,7 @@ elif page == "cases":
 
 # ---------- page: dashboard ----------
 else:
-    st.title("📊 Dashboard")
+    st.title("Dashboard")
     if st.button("▶ Run all sample vendors (batch)", type="primary"):
         prog = st.progress(0.0)
         for i, (name, folder) in enumerate(SAMPLES.items()):

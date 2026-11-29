@@ -1,27 +1,29 @@
 import json, os, glob
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
-from validators import gstin_check_digit, STATE_CODES
+from validators import gstin_check_digit, STATE_CODES, lookup_ifsc
 
-# New vendor for edge case 4: cheque shows a DIFFERENT account number than the form
-os.makedirs("test_data/doc_mismatch", exist_ok=True)
-g14 = "06AABCB4567K1Z"
-json.dump({
-    "legal_name": "BLUESTONE PACKAGING PVT LTD",
-    "trade_name": "Bluestone Packaging",
-    "entity_type": "Private Limited",
-    "gstin": g14 + gstin_check_digit(g14),
-    "pan": "AABCB4567K",
-    "bank_account": "445566778899",
-    "ifsc": "UTIB0004444",
-    "bank_holder_name": "BLUESTONE PACKAGING PVT LTD",
-    "email": "accounts@bluestonepack.in",
-    "phone": "9811122233",
-    "address": "Plot 7, Sector 37, Gurugram 122001",
-    "state": "Haryana"
-}, open("test_data/doc_mismatch/form_data.json", "w"), indent=2)
+# Edge case vendor: cheque shows a DIFFERENT account number than the form.
+# Only created once, so later fixes (like real IFSC codes) are never overwritten.
+if not os.path.exists("test_data/doc_mismatch/form_data.json"):
+    os.makedirs("test_data/doc_mismatch", exist_ok=True)
+    g14 = "06AABCB4567K1Z"
+    json.dump({
+        "legal_name": "BLUESTONE PACKAGING PVT LTD",
+        "trade_name": "Bluestone Packaging",
+        "entity_type": "Private Limited",
+        "gstin": g14 + gstin_check_digit(g14),
+        "pan": "AABCB4567K",
+        "bank_account": "445566778899",
+        "ifsc": "UTIB0004444",
+        "bank_holder_name": "BLUESTONE PACKAGING PVT LTD",
+        "email": "accounts@bluestonepack.in",
+        "phone": "9811122233",
+        "address": "Plot 7, Sector 37, Gurugram 122001",
+        "state": "Haryana"
+    }, open("test_data/doc_mismatch/form_data.json", "w"), indent=2)
 
-CHEQUE_OVERRIDE = {"doc_mismatch": "445566771234"}  # differs from form
+CHEQUE_OVERRIDE = {"doc_mismatch": "445566771234"}  # cheque differs from form
 
 
 def stamp(c):
@@ -43,7 +45,7 @@ def gst_cert(folder, d):
     c.drawCentredString(300, 770, "Registration Certificate")
     rows = [
         ("Registration Number", d["gstin"]),
-        ("1. Legal Name", d["legal_name"]),
+        ("1. Legal Name", d.get("doc_legal_name", d["legal_name"])),
         ("2. Trade Name", d["trade_name"]),
         ("3. Constitution of Business", d["entity_type"]),
         ("4. Address of Principal Place of Business", d["address"]),
@@ -61,13 +63,14 @@ def gst_cert(folder, d):
 
 def cheque(folder, d, name):
     acct = CHEQUE_OVERRIDE.get(name, d["bank_account"])
+    bank = lookup_ifsc(d["ifsc"])[1].get("bank", "SAMPLE BANK")   # real bank name for this IFSC
     c = canvas.Canvas(f"{folder}/cancelled_cheque.pdf", pagesize=(600, 280))
     c.setFont("Helvetica-Bold", 30)
     c.setFillGray(0.85)
     c.drawCentredString(300, 130, "SAMPLE - TEST DATA")
     c.setFillGray(0)
     c.setFont("Helvetica-Bold", 14)
-    c.drawString(30, 245, f"SAMPLE BANK  |  IFSC: {d['ifsc']}")
+    c.drawString(30, 245, f"{bank.upper()}  |  IFSC: {d['ifsc']}")
     c.setFont("Helvetica", 11)
     c.drawString(30, 200, "Pay ______________________________   Date __/__/____")
     c.drawString(30, 90, f"A/c No: {acct}")
@@ -82,10 +85,10 @@ def cheque(folder, d, name):
     c.save()
 
 
-for path in glob.glob("test_data/*/form_data.json"):
+for path in sorted(glob.glob("test_data/*/form_data.json")):
     folder = os.path.dirname(path)
     name = os.path.basename(folder)
     d = json.load(open(path))
     gst_cert(folder, d)
     cheque(folder, d, name)
-    print(f"Made docs for {name}")
+    print(f"Made docs for {name}  ({lookup_ifsc(d['ifsc'])[1].get('bank', 'bank unknown')})")

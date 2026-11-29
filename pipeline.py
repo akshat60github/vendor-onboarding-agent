@@ -1,6 +1,6 @@
 import time
 from validators import *
-from extractor import extract, cross_check
+from extractor import extract_all, cross_check
 
 REQUIRED = ["legal_name", "entity_type", "gstin", "pan", "bank_account", "ifsc",
             "bank_holder_name", "email", "phone", "address", "state"]
@@ -33,14 +33,17 @@ def run_pipeline(form, gst_pdf, chq_pdf, master):
     ], t)
 
     if not missing:
-        # 2. Format checks
+        # 2. Format checks + live registry lookup
         t = time.time()
-        yield stage("2. Format validation", [
-            _c(*check_pan_format(form["pan"]), "hard"),
-            _c(*check_gstin_format(form["gstin"]), "hard"),
-            _c(*check_ifsc(form["ifsc"]), "hard"),
-        ], t)
-
+        fmt = [_c(*check_pan_format(form["pan"]), "hard"),
+               _c(*check_gstin_format(form["gstin"]), "hard"),
+               _c(*check_ifsc(form["ifsc"]), "hard")]
+        ifsc_info = {}
+        if fmt[2]["ok"]:
+            ok, msg, sev, ifsc_info = check_ifsc_live(form["ifsc"])
+            fmt.append({"ok": ok, "msg": msg, "severity": sev})
+        yield stage("2. Format & registry validation", fmt, t)
+        
         # 3. Identity cross-checks
         t = time.time()
         yield stage("3. Identity cross-checks", [
@@ -49,21 +52,22 @@ def run_pipeline(form, gst_pdf, chq_pdf, master):
             _c(*check_entity_type(form["pan"], form["entity_type"]), "fixable"),
         ], t)
 
-        # 4. AI document reading
+        # 4. AI document reading (both docs in one call)
         if gst_pdf and chq_pdf:
             t = time.time()
             try:
-                gst, src1, _ = extract(gst_pdf, "gst_certificate")
-                chq, src2, _ = extract(chq_pdf, "cancelled_cheque")
-                checks = [_c(ok, msg, "fixable") for ok, msg in cross_check(form, gst, chq)]
+                gst, chq, src = extract_all(gst_pdf, chq_pdf)
+                checks = [_c(ok, msg, "fixable")
+                          for ok, msg in cross_check(form, gst, chq, ifsc_info.get("bank"))]
                 extra = {"extracted": {"GST certificate": gst, "Cancelled cheque": chq},
-                         "source": f"{src1} / {src2}"}
+                         "source": src}
             except Exception as e:
-                checks = [_c(False, f"Could not read documents automatically "
-                             f"({type(e).__name__}), routed to manual check", "fixable")]
+                print(f"[pipeline] extraction failed: {e}")
+                checks = [_c(False, "Could not read documents automatically "
+                             "(AI service unavailable), routed to manual check", "fixable")]
                 extra = {}
             yield stage("4. Document reading (AI)", checks, t, extra)
-
+            
         # 5. Risk checks
         t = time.time()
         risk = [_c(ok, msg, "hard") for ok, msg, _ in check_duplicates(form, master)]
