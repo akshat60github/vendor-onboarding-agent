@@ -1,6 +1,7 @@
 import time
 from validators import *
 from extractor import extract_all, cross_check
+from config import RISK_POINTS
 
 REQUIRED = ["legal_name", "entity_type", "gstin", "pan", "bank_account", "ifsc",
             "bank_holder_name", "email", "phone", "address", "state"]
@@ -81,5 +82,7 @@ def run_pipeline(form, gst_pdf, chq_pdf, master):
     fix = [c["msg"] for c in all_checks if c["severity"] == "fixable"]
     warn = [c["msg"] for c in all_checks if c["severity"] == "warning"]
     decision = "Rejected" if hard else "Pending" if fix else "Approved"
+    failed = [c for c in all_checks if not c["ok"]]
+    risk = min(100, sum(RISK_POINTS.get(c["severity"], 0) for c in failed))
     yield {"stage": "6. Decision", "decision": decision,
-           "reasons": hard or fix, "warnings": warn}
+           "reasons": hard or fix, "warnings": warn, "risk": risk}

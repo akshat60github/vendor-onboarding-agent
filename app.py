@@ -1,4 +1,5 @@
 import ui
+from config import MANUAL_MIN, risk_band
 import streamlit as st
 import json, glob, os, time, tempfile
 import pandas as pd
@@ -158,6 +159,14 @@ if page == "new":
         show_decision(final["decision"], final["reasons"])
         for w in final["warnings"]:
             st.info(f"🔵 {w}")
+            
+        score = final.get("risk", 0)
+        band, color = risk_band(score)
+        rc1, rc2 = st.columns([1, 4])
+        rc1.metric("Risk score", f"{score}/100")
+        with rc2:
+            st.write("")
+            st.badge(f"{band} risk", color=color)
 
         st.subheader("5 · Communication")
         st.caption(f"To: **{to}** · drafted by {src}")
@@ -286,7 +295,6 @@ else:
     m[4].metric("⛔ Rejected", int(sc.get("Rejected", 0)))
     
         # ----- business impact -----
-    MANUAL_MIN = 35  # typical manual touch-time per vendor: GST portal + bank check + dedup + data entry
     total = len(cdf)
     auto_approved = int((cdf["status"] == "Approved").sum())
     stp = round(100 * auto_approved / total) if total else 0
@@ -325,11 +333,12 @@ else:
             st.caption("No issues found yet.")
 
     st.subheader("All pipeline runs")
-    st.dataframe(rdf[["id", "case_id", "attempt", "ts", "vendor", "decision", "seconds"]]
-                 .rename(columns={"id": "Run", "case_id": "Case", "attempt": "Attempt", "ts": "Time",
-                                  "vendor": "Vendor", "decision": "Auto-decision", "seconds": "Secs"}),
-                 hide_index=True, width="stretch")
-
+    st.dataframe(rdf[["id", "case_id", "attempt", "ts", "vendor", "decision", "risk", "seconds"]]
+                .rename(columns={"id": "Run", "case_id": "Case", "attempt": "Attempt", "ts": "Time",
+                                    "vendor": "Vendor", "decision": "Auto-decision",
+                                    "risk": "Risk", "seconds": "Secs"}),
+                hide_index=True, width="stretch")    
+  
     with st.expander("Admin"):
         if st.checkbox("I want to delete all cases and history"):
             if st.button("Clear everything"):

@@ -4,6 +4,7 @@ from google import genai
 from google.genai import types
 from rapidfuzz import fuzz
 from validators import name_similarity, normalize_name
+from config import NAME_MATCH_THRESHOLD
 
 load_dotenv()
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))

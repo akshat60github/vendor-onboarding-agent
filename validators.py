@@ -1,5 +1,6 @@
 import re, json, os, urllib.request, urllib.error
 from rapidfuzz import fuzz
+from config import FREE_EMAIL, NAME_MATCH_THRESHOLD
 
 GST_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
@@ -18,9 +19,6 @@ PAN_ENTITY = {
     "P": ["Sole Proprietorship", "Individual"],
     "F": ["Partnership", "LLP"],
 }
-
-FREE_EMAIL = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com",
-              "rediffmail.com", "yahoo.co.in"}
 
 
 def gstin_check_digit(first14: str) -> str:
@@ -103,7 +101,7 @@ def check_duplicates(form, master):
 
 def check_bank_name(form):
     score = name_similarity(form["bank_holder_name"], form["legal_name"])
-    if score >= 92:
+    if score >= NAME_MATCH_THRESHOLD:
         return True, f"Bank account holder matches legal name ({score:.0f}% name match)"
     holder = form["bank_holder_name"].upper()
     if form["entity_type"] == "Sole Proprietorship":

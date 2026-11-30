@@ -22,11 +22,15 @@ def _conn():
     CREATE TABLE IF NOT EXISTS runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, case_id TEXT, attempt INTEGER, ts TEXT,
         form TEXT, decision TEXT, reasons TEXT, warnings TEXT, stages TEXT,
-        recipient TEXT, email TEXT, seconds REAL);
+        recipient TEXT, email TEXT, seconds REAL, risk INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, case_id TEXT, ts TEXT,
         actor TEXT, action TEXT, note TEXT);
     """)
+    try:
+        c.execute("ALTER TABLE runs ADD COLUMN risk INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
     return c
 
 
@@ -59,10 +63,11 @@ def record_run(form, stages, final, recipient, email, seconds):
             _event(c, case_id, "vendor", "Submitted", form.get("legal_name", ""))
 
         c.execute("INSERT INTO runs (case_id, attempt, ts, form, decision, reasons, warnings, stages, "
-                  "recipient, email, seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                  (case_id, attempt, now(), json.dumps(form), final["decision"],
-                   json.dumps(final["reasons"]), json.dumps(final["warnings"]),
-                   json.dumps(stages), recipient, email, seconds))
+                "recipient, email, seconds, risk) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (case_id, attempt, now(), json.dumps(form), final["decision"],
+                 json.dumps(final["reasons"]), json.dumps(final["warnings"]),
+                 json.dumps(stages), recipient, email, seconds, final.get("risk", 0)))
+      
         status = STATUS_FROM_DECISION[final["decision"]]
         c.execute("UPDATE cases SET status=?, updated=?, vendor=? WHERE case_id=?",
                   (status, now(), form.get("legal_name"), case_id))
